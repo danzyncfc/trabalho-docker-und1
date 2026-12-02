@@ -1,0 +1,83 @@
+name: guess-game-und1
+
+services:
+  db:
+    image: postgres:${POSTGRES_VERSION:-16}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: guess
+      POSTGRES_USER: guess
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-guess-local}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "guess", "-d", "guess"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend-a: &backend
+    image: ${BACKEND_IMAGE:-guess-game-backend:1.0.0}
+    build:
+      context: .
+      dockerfile: Dockerfile-backend
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+    init: true
+    restart: unless-stopped
+    environment:
+      FLASK_DB_TYPE: postgres
+      FLASK_DB_USER: guess
+      FLASK_DB_NAME: guess
+      FLASK_DB_PASSWORD: ${POSTGRES_PASSWORD:-guess-local}
+      FLASK_DB_HOST: db
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+    networks:
+      - edge
+      - data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend-b:
+    <<: *backend
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+      backend-a:
+        condition: service_healthy
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-guess-game-frontend:1.0.0}
+    build:
+      context: .
+      dockerfile: Dockerfile-frontend
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:18.17.0-bookworm-slim}
+        NGINX_IMAGE: ${NGINX_IMAGE:-nginx:1.28-alpine}
+    restart: unless-stopped
+    depends_on:
+      backend-a:
+        condition: service_healthy
+      backend-b:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-8090}:80"
+    networks:
+      - edge
+
+networks:
+  edge:
+  data:
+    internal: true
+
+volumes:
+  pgdata:
